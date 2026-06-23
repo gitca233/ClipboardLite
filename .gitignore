@@ -1,0 +1,20 @@
+.DS_Store
+
+# Swift build products
+.build/
+.swiftpm/
+
+# Packaged app output
+dist/
+
+# Local/generated intermediates
+AppIcon.iconset/
+*.log
+
+# User/local runtime data is stored outside this repo:
+# ~/Library/Application Support/ClipboardLite
+
+# Xcode/user metadata
+*.xcuserstate
+xcuserdata/
+DerivedData/
