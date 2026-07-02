@@ -29,25 +29,29 @@ final class ClipboardMonitor {
 
     func copyToPasteboard(_ item: ClipboardItem) {
         isWritingPasteboard = true
+        var didWrite = false
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
 
         switch item.kind {
         case .text:
             if let payload = store.pasteboardPayload(for: item), restore(payload, to: pasteboard) {
-                break
+                didWrite = true
             } else if let text = store.text(for: item) {
-                pasteboard.setString(text, forType: .string)
+                didWrite = pasteboard.setString(text, forType: .string)
             }
         case .image:
             if let image = store.image(for: item) {
-                pasteboard.writeObjects([image])
+                didWrite = pasteboard.writeObjects([image])
             }
         case .file:
             let urls = store.fileURLs(for: item) as [NSURL]
-            pasteboard.writeObjects(urls)
+            didWrite = pasteboard.writeObjects(urls)
         }
 
+        if didWrite {
+            store.markCopied(item)
+        }
         lastChangeCount = pasteboard.changeCount
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
             self.isWritingPasteboard = false

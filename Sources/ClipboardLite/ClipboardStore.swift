@@ -330,6 +330,11 @@ final class ClipboardStore: ObservableObject {
         lastSkipMessage = nil
     }
 
+    func markCopied(_ item: ClipboardItem) {
+        guard let index = items.firstIndex(where: { $0.id == item.id }) else { return }
+        refreshCopyTime(at: index)
+    }
+
     private func insert(_ item: ClipboardItem) {
         lastSkipMessage = nil
         items.insert(item, at: 0)
@@ -417,12 +422,7 @@ final class ClipboardStore: ObservableObject {
     private func sortItems() {
         items.sort {
             if $0.pinned != $1.pinned { return $0.pinned && !$1.pinned }
-            switch settings.sortMode {
-            case .lastCopiedAt:
-                return $0.lastCopyDate > $1.lastCopyDate
-            case .firstCopiedAt:
-                return $0.firstCopyDate > $1.firstCopyDate
-            }
+            return $0.lastCopyDate > $1.lastCopyDate
         }
     }
 
@@ -581,14 +581,14 @@ final class ClipboardStore: ObservableObject {
     private func oldestRemovableItem() -> ClipboardItem? {
         items
             .filter { !$0.pinned }
-            .min { $0.firstCopyDate < $1.firstCopyDate }
+            .min { $0.lastCopyDate < $1.lastCopyDate }
     }
 
     private func cacheRemovableItem() -> ClipboardItem? {
         for kind in [ClipboardItemKind.file, .image, .text] {
             if let item = items
                 .filter({ !$0.pinned && $0.kind == kind })
-                .min(by: { $0.firstCopyDate < $1.firstCopyDate }) {
+                .min(by: { $0.lastCopyDate < $1.lastCopyDate }) {
                 return item
             }
         }

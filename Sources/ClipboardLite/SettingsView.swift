@@ -68,6 +68,7 @@ struct SettingsView: View {
 
                 Toggle("图片悬停预览", isOn: binding(\.imagePreviewEnabled))
                 DecimalField(title: "图片预览延时", value: binding(\.imagePreviewDelaySeconds), range: 0...10, suffix: "秒")
+                NumberField(title: "图片预览高度", value: binding(\.imagePreviewHeight), range: 120...520, suffix: "px")
             }
 
             Section("菜单栏") {
@@ -84,14 +85,8 @@ struct SettingsView: View {
                 Toggle("文件", isOn: binding(\.storeFile))
             }
 
-            Section("数量与排序") {
+            Section("数量") {
                 NumberField(title: "最多保存条数", value: binding(\.maxItems), range: 1...50_000, suffix: "条")
-
-                Picker("排序方式", selection: binding(\.sortMode)) {
-                    ForEach(ClipboardSortMode.allCases) { mode in
-                        Text(mode.label).tag(mode)
-                    }
-                }
             }
 
             Section("大小阈值") {
