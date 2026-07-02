@@ -12,6 +12,14 @@ enum ClipboardItemKind: String, Codable, CaseIterable {
         case .file: return "文件"
         }
     }
+
+    var filterIconName: String {
+        switch self {
+        case .text: return "text.alignleft"
+        case .image: return "photo"
+        case .file: return "doc"
+        }
+    }
 }
 
 struct ClipboardItem: Identifiable, Codable, Equatable {
@@ -173,6 +181,7 @@ struct ClipboardSettings: Codable, Equatable {
     var menuBarIconStyle: MenuBarIconStyle = .clipboard
     var imagePreviewEnabled: Bool = true
     var imagePreviewDelaySeconds: Double = 1.0
+    var imagePreviewHeight: Int = 260
     var ignoredAppsText: String = ""
     var lastPanelX: Double?
     var lastPanelY: Double?
@@ -198,6 +207,7 @@ struct ClipboardSettings: Codable, Equatable {
         case menuBarIconStyle
         case imagePreviewEnabled
         case imagePreviewDelaySeconds
+        case imagePreviewHeight
         case ignoredAppsText
         case lastPanelX
         case lastPanelY
@@ -225,6 +235,7 @@ struct ClipboardSettings: Codable, Equatable {
         menuBarIconStyle = try container.decodeIfPresent(MenuBarIconStyle.self, forKey: .menuBarIconStyle) ?? .clipboard
         imagePreviewEnabled = try container.decodeIfPresent(Bool.self, forKey: .imagePreviewEnabled) ?? true
         imagePreviewDelaySeconds = try container.decodeIfPresent(Double.self, forKey: .imagePreviewDelaySeconds) ?? 1.0
+        imagePreviewHeight = try container.decodeIfPresent(Int.self, forKey: .imagePreviewHeight) ?? 260
         ignoredAppsText = try container.decodeIfPresent(String.self, forKey: .ignoredAppsText) ?? ""
         lastPanelX = try container.decodeIfPresent(Double.self, forKey: .lastPanelX)
         lastPanelY = try container.decodeIfPresent(Double.self, forKey: .lastPanelY)

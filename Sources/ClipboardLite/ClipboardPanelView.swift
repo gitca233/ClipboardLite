@@ -7,32 +7,64 @@ struct ClipboardPanelView: View {
     var onSettings: () -> Void
 
     @State private var query = ""
+    @State private var selectedKindFilter: ClipboardItemKind?
+    @State private var imagePreview: NSImage?
     @FocusState private var searchFocused: Bool
+
+    private var enabledKindFilters: [ClipboardItemKind] {
+        ClipboardItemKind.allCases.filter { kind in
+            switch kind {
+            case .text: return store.settings.storeText
+            case .image: return store.settings.storeImage
+            case .file: return store.settings.storeFile
+            }
+        }
+    }
 
     private var filteredItems: [ClipboardItem] {
         let terms = searchTerms(from: query)
-        guard !terms.isEmpty else { return store.items }
         return store.items.filter { item in
+            if let selectedKindFilter, item.kind != selectedKindFilter {
+                return false
+            }
+            guard !terms.isEmpty else { return true }
             let haystack = item.preview.lowercased()
             return terms.allSatisfy { haystack.contains($0.lowercased()) }
         }
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Divider()
-            if let message = store.lastSkipMessage {
-                skipBanner(message)
+        ZStack(alignment: .trailing) {
+            VStack(spacing: 0) {
+                header
+                if enabledKindFilters.count > 1 {
+                    kindFilterBar
+                }
+                Divider()
+                if let message = store.lastSkipMessage {
+                    skipBanner(message)
+                }
+                content
+                Divider()
+                footer
             }
-            content
-            Divider()
-            footer
+            .frame(width: 560, height: 620)
+            .background(Color(nsColor: .windowBackgroundColor))
+
+            if let imagePreview {
+                imagePreviewPanel(imagePreview)
+                    .padding(.trailing, 18)
+                    .transition(.opacity)
+                    .zIndex(10)
+            }
         }
-        .frame(width: 560, height: 620)
-        .background(Color(nsColor: .windowBackgroundColor))
         .onAppear {
             searchFocused = true
+        }
+        .onChange(of: store.settings) { _, _ in
+            if let selectedKindFilter, !enabledKindFilters.contains(selectedKindFilter) {
+                self.selectedKindFilter = nil
+            }
         }
     }
 
@@ -60,6 +92,31 @@ struct ClipboardPanelView: View {
         .padding(14)
     }
 
+    private var kindFilterBar: some View {
+        HStack(spacing: 8) {
+            ForEach(enabledKindFilters, id: \.self) { kind in
+                Button {
+                    selectedKindFilter = selectedKindFilter == kind ? nil : kind
+                } label: {
+                    Label(kind.label, systemImage: kind.filterIconName)
+                        .labelStyle(.titleAndIcon)
+                }
+                .buttonStyle(.borderless)
+                .font(.system(size: 12))
+                .padding(.horizontal, 10)
+                .frame(height: 26)
+                .background(kind == selectedKindFilter ? Color.accentColor.opacity(0.18) : Color(nsColor: .controlBackgroundColor))
+                .foregroundStyle(kind == selectedKindFilter ? Color.accentColor : Color.primary)
+                .clipShape(RoundedRectangle(cornerRadius: 7))
+                .help("筛选\(kind.label)")
+            }
+
+            Spacer()
+        }
+        .padding(.horizontal, 14)
+        .padding(.bottom, 10)
+    }
+
     @ViewBuilder
     private var content: some View {
         if filteredItems.isEmpty {
@@ -80,7 +137,8 @@ struct ClipboardPanelView: View {
                     imagePreviewEnabled: store.settings.imagePreviewEnabled,
                     imagePreviewDelaySeconds: store.settings.imagePreviewDelaySeconds,
                     loadImage: { store.image(for: item) },
-                    plainText: { plainText(for: item) }
+                    plainText: { plainText(for: item) },
+                    onPreviewChange: { imagePreview = $0 }
                 ) {
                     onPaste(item)
                 } onPin: {
@@ -141,6 +199,29 @@ struct ClipboardPanelView: View {
         .background(Color.orange.opacity(0.12))
     }
 
+    private func imagePreviewPanel(_ image: NSImage) -> some View {
+        let maxHeight = CGFloat(store.settings.imagePreviewHeight)
+        let sourceWidth = max(1, image.size.width)
+        let sourceHeight = max(1, image.size.height)
+        let scale = min(maxHeight / sourceHeight, 1)
+        let height = sourceHeight * scale
+        let width = min(sourceWidth * scale, 500)
+
+        return Image(nsImage: image)
+            .resizable()
+            .scaledToFit()
+            .frame(width: width, height: height)
+            .padding(10)
+            .background(Color(nsColor: .windowBackgroundColor))
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(0.22), radius: 18, x: 0, y: 10)
+            .allowsHitTesting(false)
+    }
+
     private func searchTerms(from text: String) -> [String] {
         var terms: [String] = []
         var current = ""
@@ -184,12 +265,14 @@ private struct ClipboardRow: View {
     let imagePreviewDelaySeconds: Double
     var loadImage: () -> NSImage?
     var plainText: () -> String?
+    var onPreviewChange: (NSImage?) -> Void
     var onPaste: () -> Void
     var onPin: () -> Void
     var onDelete: () -> Void
     @State private var previewImage: NSImage?
-    @State private var showPreview = false
     @State private var hovering = false
+    @State private var previewOpenWorkItem: DispatchWorkItem?
+    @State private var previewCloseWorkItem: DispatchWorkItem?
 
     var body: some View {
         HStack(spacing: 10) {
@@ -232,25 +315,13 @@ private struct ClipboardRow: View {
             self.hovering = hovering
             guard imagePreviewEnabled, item.kind == .image else { return }
             if hovering {
-                let delay = max(0, imagePreviewDelaySeconds)
-                DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                    guard self.hovering else { return }
-                    previewImage = loadImage()
-                    showPreview = previewImage != nil
-                }
+                schedulePreviewOpen()
             } else {
-                showPreview = false
-                previewImage = nil
+                schedulePreviewClose()
             }
         }
-        .popover(isPresented: $showPreview, arrowEdge: .trailing) {
-            if let previewImage {
-                Image(nsImage: previewImage)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxWidth: 420, maxHeight: 320)
-                    .padding(10)
-            }
+        .onDisappear {
+            cancelPreviewWork()
         }
     }
 
@@ -293,5 +364,48 @@ private struct ClipboardRow: View {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
+    }
+
+    private func schedulePreviewOpen() {
+        previewCloseWorkItem?.cancel()
+        previewOpenWorkItem?.cancel()
+
+        let delay = max(0, imagePreviewDelaySeconds)
+        let targetID = item.id
+        let workItem = DispatchWorkItem {
+            guard hovering, item.id == targetID else { return }
+            guard let image = loadImage() else {
+                previewImage = nil
+                onPreviewChange(nil)
+                return
+            }
+
+            previewImage = image
+            onPreviewChange(image)
+        }
+
+        previewOpenWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
+    }
+
+    private func schedulePreviewClose() {
+        previewOpenWorkItem?.cancel()
+        previewCloseWorkItem?.cancel()
+
+        let workItem = DispatchWorkItem {
+            guard !hovering else { return }
+            previewImage = nil
+            onPreviewChange(nil)
+        }
+
+        previewCloseWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: workItem)
+    }
+
+    private func cancelPreviewWork() {
+        previewOpenWorkItem?.cancel()
+        previewCloseWorkItem?.cancel()
+        previewImage = nil
+        onPreviewChange(nil)
     }
 }
