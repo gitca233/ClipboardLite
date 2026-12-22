@@ -12,6 +12,13 @@ final class ClipboardStore: ObservableObject {
             sortItems()
             enforceLimits()
             save()
+            if settings.searchOCRContent {
+                ensureOCRCacheLoaded()
+                backfillOCRIfNeeded()
+            } else {
+                ocrCache.removeAll(keepingCapacity: false)
+                ocrCacheLoaded = false
+            }
         }
     }
 
@@ -23,10 +30,23 @@ final class ClipboardStore: ObservableObject {
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
     private var isRestoringState = false
+    private var ocrCache: [UUID: String] = [:]
+    private var ocrCacheLoaded = false
+    private var ocrBackfillRunning = false
+    @Published private(set) var ocrBackfillRemaining = 0
+    @Published private(set) var ocrBackfillTotal = 0
 
     init(rootURL: URL? = nil) {
-        let baseURL = rootURL ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("ClipboardLite", isDirectory: true)
+        let environmentOverride = ProcessInfo.processInfo.environment["CLIPBOARD_LITE_HOME"]
+        let baseURL: URL
+        if let rootURL {
+            baseURL = rootURL
+        } else if let environmentOverride, !environmentOverride.isEmpty {
+            baseURL = URL(fileURLWithPath: environmentOverride, isDirectory: true)
+        } else {
+            baseURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("ClipboardLite", isDirectory: true)
+        }
         self.rootURL = baseURL
         self.indexURL = baseURL.appendingPathComponent("index.json")
         self.settingsURL = baseURL.appendingPathComponent("settings.json")
@@ -152,6 +172,7 @@ final class ClipboardStore: ObservableObject {
                 pasteboardFileName: nil
             )
             insert(item)
+            scheduleOCR(for: item)
         } catch {
             lastSkipMessage = "图片保存失败：\(error.localizedDescription)"
         }
@@ -276,6 +297,14 @@ final class ClipboardStore: ObservableObject {
         save()
     }
 
+    func delete(ids: Set<UUID>) {
+        guard !ids.isEmpty else { return }
+        let removing = items.filter { ids.contains($0.id) }
+        removing.forEach(removeFiles)
+        items.removeAll { ids.contains($0.id) }
+        save()
+    }
+
     func clearUnpinned() {
         let removing = items.filter { !$0.pinned }
         removing.forEach(removeFiles)
@@ -362,6 +391,101 @@ final class ClipboardStore: ObservableObject {
         }
     }
 
+    // MARK: - OCR
+
+    func ocrText(for item: ClipboardItem) -> String? {
+        guard item.kind == .image else { return nil }
+        if let cached = ocrCache[item.id] {
+            return cached
+        }
+        return loadOCRTextFromDisk(for: item.id)
+    }
+
+    /// Loads every image item's OCR sidecar into memory once so typing in the
+    /// search field never touches the disk per keystroke.
+    func ensureOCRCacheLoaded() {
+        guard !ocrCacheLoaded else { return }
+        ocrCacheLoaded = true
+        for item in items where item.kind == .image {
+            _ = loadOCRTextFromDisk(for: item.id)
+        }
+    }
+
+    @discardableResult
+    private func loadOCRTextFromDisk(for id: UUID) -> String? {
+        let url = ocrFileURL(for: id)
+        guard let text = try? String(contentsOf: url, encoding: .utf8), !text.isEmpty else {
+            return nil
+        }
+        ocrCache[id] = text
+        return text
+    }
+
+    private func ocrFileURL(for id: UUID) -> URL {
+        payloadsURL.appendingPathComponent("\(id.uuidString)-ocr.txt")
+    }
+
+    private func scheduleOCR(for item: ClipboardItem) {
+        guard item.kind == .image else { return }
+        let imageURL = payloadsURL.appendingPathComponent(item.contentFileName)
+        let id = item.id
+        Task.detached(priority: .utility) { [weak self] in
+            let text = OCRService.recognize(imageAt: imageURL)
+            await MainActor.run {
+                self?.finishOCR(id: id, text: text)
+            }
+        }
+    }
+
+    private func finishOCR(id: UUID, text: String?) {
+        guard let text, !text.isEmpty else { return }
+        guard items.contains(where: { $0.id == id }) else { return }
+        let url = ocrFileURL(for: id)
+        guard (try? text.write(to: url, atomically: true, encoding: .utf8)) != nil else { return }
+        ocrCache[id] = text
+        if settings.searchOCRContent {
+            objectWillChange.send()
+        }
+    }
+
+    /// Recognizes text for existing image items without an OCR sidecar, one
+    /// image at a time in the background.
+    func backfillOCRIfNeeded() {
+        guard !ocrBackfillRunning else { return }
+        let pending = items.filter { item in
+            item.kind == .image && !FileManager.default.fileExists(atPath: ocrFileURL(for: item.id).path)
+        }
+        guard !pending.isEmpty else { return }
+        ocrBackfillRunning = true
+        ocrBackfillTotal = pending.count
+        ocrBackfillRemaining = pending.count
+        let work: [(id: UUID, imageURL: URL, ocrURL: URL)] = pending.map { item in
+            (item.id, payloadsURL.appendingPathComponent(item.contentFileName), ocrFileURL(for: item.id))
+        }
+        Task.detached(priority: .utility) { [weak self] in
+            for entry in work {
+                let text = OCRService.recognize(imageAt: entry.imageURL)
+                let keepGoing = await MainActor.run { () -> Bool in
+                    guard let self else { return false }
+                    if let text, !text.isEmpty, self.items.contains(where: { $0.id == entry.id }) {
+                        if (try? text.write(to: entry.ocrURL, atomically: true, encoding: .utf8)) != nil {
+                            self.ocrCache[entry.id] = text
+                        }
+                    }
+                    self.ocrBackfillRemaining = max(0, self.ocrBackfillRemaining - 1)
+                    return true
+                }
+                if !keepGoing { return }
+            }
+            await MainActor.run {
+                guard let self else { return }
+                self.ocrBackfillRunning = false
+                self.ocrBackfillTotal = 0
+                self.objectWillChange.send()
+            }
+        }
+    }
+
     private func load() {
         guard let data = try? Data(contentsOf: indexURL),
               let saved = try? decoder.decode([ClipboardItem].self, from: data) else {
@@ -443,6 +567,10 @@ final class ClipboardStore: ObservableObject {
         if let pasteboardFileName = item.pasteboardFileName {
             try? FileManager.default.removeItem(at: payloadsURL.appendingPathComponent(pasteboardFileName))
         }
+        if item.kind == .image {
+            try? FileManager.default.removeItem(at: ocrFileURL(for: item.id))
+            ocrCache.removeValue(forKey: item.id)
+        }
     }
 
     private func removeAllCachedFiles() {
@@ -454,6 +582,7 @@ final class ClipboardStore: ObservableObject {
         var livePayloads = Set(items.map(\.contentFileName))
         livePayloads.formUnion(items.compactMap(\.pasteboardFileName))
         livePayloads.formUnion(items.filter { $0.kind == .file }.map { fileDirectoryURL(for: $0).lastPathComponent })
+        livePayloads.formUnion(items.filter { $0.kind == .image }.map { "\($0.id.uuidString)-ocr.txt" })
         let liveThumbnails = Set(items.compactMap(\.thumbnailFileName))
         removeFiles(in: payloadsURL, keeping: livePayloads)
         removeFiles(in: thumbnailsURL, keeping: liveThumbnails)
@@ -485,7 +614,7 @@ final class ClipboardStore: ObservableObject {
 
         for url in urls where !liveFileNames.contains(url.lastPathComponent) {
             let fileName = url.lastPathComponent
-            if fileName.hasSuffix("-pasteboard.json") || url.hasDirectoryPath {
+            if fileName.hasSuffix("-pasteboard.json") || fileName.hasSuffix("-ocr.txt") || url.hasDirectoryPath {
                 continue
             }
 

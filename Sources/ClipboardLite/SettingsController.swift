@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 
 @MainActor
 final class SettingsController: NSObject, NSWindowDelegate {
@@ -38,7 +37,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
     }
 
     private func makeWindow() -> NSWindow {
-        let view = SettingsView(
+        let view = SettingsWindowView(
             store: store,
             onHotKeyChange: onHotKeyChange,
             onIconChange: onIconChange,
@@ -54,7 +53,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
         window.title = "ClipboardLite 设置"
         window.isReleasedWhenClosed = false
         window.delegate = self
-        window.contentView = NSHostingView(rootView: view)
+        window.contentView = view
         return window
     }
 }

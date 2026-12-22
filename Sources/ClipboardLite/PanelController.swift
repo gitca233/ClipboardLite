@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 
 @MainActor
 final class PanelController {
@@ -7,6 +6,7 @@ final class PanelController {
     private let monitor: ClipboardMonitor
     private let onSettings: () -> Void
     private var panel: NSPanel?
+    private var panelView: PanelView?
     private var focusObserver: NSObjectProtocol?
     private var isOpeningSettings = false
 
@@ -27,10 +27,10 @@ final class PanelController {
     func show() {
         let panel = panel ?? makePanel()
         self.panel = panel
-        panel.contentView = NSHostingView(rootView: makeContent())
         position(panel)
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
+        panelView?.prepareForShow()
     }
 
     func hide() {
@@ -38,6 +38,7 @@ final class PanelController {
             store.updateLastPanelOrigin(panel.frame.origin)
         }
         panel?.orderOut(nil)
+        panelView?.prepareForHide()
     }
 
     private func makePanel() -> NSPanel {
@@ -52,42 +53,46 @@ final class PanelController {
         panel.isMovableByWindowBackground = true
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        panel.contentView = NSHostingView(rootView: makeContent())
+
+        let view = PanelView(
+            store: store,
+            onPaste: { [weak self] item in
+                guard let self else { return }
+                self.monitor.copyToPasteboard(item)
+                self.hide()
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 120_000_000)
+                    PasteController.paste()
+                }
+            },
+            onSettings: { [weak self] in
+                guard let self else { return }
+                self.isOpeningSettings = true
+                self.onSettings()
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 120_000_000)
+                    self.hide()
+                    self.isOpeningSettings = false
+                }
+            }
+        )
+        panel.contentView = view
+        panelView = view
+
         focusObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didResignKeyNotification,
             object: panel,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                guard self?.isOpeningSettings == false else { return }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                    guard self?.isOpeningSettings == false else { return }
-                    self?.hide()
-                }
+                guard let self, self.isOpeningSettings == false else { return }
+                try? await Task.sleep(nanoseconds: 80_000_000)
+                guard self.isOpeningSettings == false else { return }
+                guard self.panel?.attachedSheet == nil else { return }
+                self.hide()
             }
         }
         return panel
-    }
-
-    private func makeContent() -> ClipboardPanelView {
-        ClipboardPanelView(store: store) { [weak self] item in
-            guard let self else { return }
-            self.monitor.copyToPasteboard(item)
-            self.hide()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                PasteController.paste()
-            }
-        } onSettings: { [weak self] in
-            guard let self else { return }
-            self.isOpeningSettings = true
-            DispatchQueue.main.async {
-                self.onSettings()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                    self.hide()
-                    self.isOpeningSettings = false
-                }
-            }
-        }
     }
 
     private func position(_ panel: NSPanel) {

@@ -192,6 +192,7 @@ struct ClipboardSettings: Codable, Equatable {
     var maxTotalBytes: Int = 500 * 1024 * 1024
     var maxTableRows: Int = 1_000
     var maxTableTabs: Int = 2_000
+    var searchOCRContent: Bool = false
 
     static let `default` = ClipboardSettings()
 
@@ -218,6 +219,7 @@ struct ClipboardSettings: Codable, Equatable {
         case maxTotalBytes
         case maxTableRows
         case maxTableTabs
+        case searchOCRContent
     }
 
     init() {}
@@ -246,6 +248,7 @@ struct ClipboardSettings: Codable, Equatable {
         maxTotalBytes = try container.decodeIfPresent(Int.self, forKey: .maxTotalBytes) ?? 500 * 1024 * 1024
         maxTableRows = try container.decodeIfPresent(Int.self, forKey: .maxTableRows) ?? 1_000
         maxTableTabs = try container.decodeIfPresent(Int.self, forKey: .maxTableTabs) ?? 2_000
+        searchOCRContent = try container.decodeIfPresent(Bool.self, forKey: .searchOCRContent) ?? false
     }
 }
 

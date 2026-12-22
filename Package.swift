@@ -15,9 +15,9 @@ let package = Package(
             path: "Sources/ClipboardLite",
             linkerSettings: [
                 .linkedFramework("AppKit"),
-                .linkedFramework("SwiftUI"),
                 .linkedFramework("Carbon"),
-                .linkedFramework("ApplicationServices")
+                .linkedFramework("ApplicationServices"),
+                .linkedFramework("Vision")
             ]
         )
     ]
