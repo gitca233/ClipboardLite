@@ -251,9 +251,17 @@ final class PanelView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, NST
     }
 
     func prepareForShow() {
+        query = ""
+        searchField.stringValue = ""
+        selectedKind = nil
+        filterControl.selectedSegment = -1
+        cancelHoverPreview()
         reload()
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            if !self.filtered.isEmpty {
+                self.tableView.scrollRowToVisible(0)
+            }
             self.window?.makeFirstResponder(self.searchField)
         }
     }
